@@ -435,25 +435,40 @@ function lookupExactOfficialClubLogo(rawKey) {
   }
   return "";
 }
+var _teamLogoMemo = new Map<string, string>();
 function getTeamLogo(name, customLogo, comp) {
   const rawCustom = customLogo && customLogo.trim() ? customLogo.trim() : "";
   if (!name && comp !== "national_u21") {
     return rawCustom && !isManagedBundledLogo(rawCustom) ? rawCustom : "";
   }
+  const memoKey = !rawCustom ? `${String(name || "")}|${String(comp || "")}` : "";
+  if (memoKey) {
+    const cached = _teamLogoMemo.get(memoKey);
+    if (cached !== undefined) return cached;
+  }
   const key = normClubLogoKey(name);
+  let resolved = "";
   if ((comp === "national_u21" && (!key || /^(?:молодежная\s+)?(?:сборная\s+)?(?:россии|россия|рф)/.test(key))) || (/^(?:молодежная\s+)?(?:сборная\s+)?(?:россии|россия|рф)\b/.test(key) && /\bu-?21\b|молодеж/i.test(key))) {
     const u21Logo = "/assets/aistudio/russia_russian-football-union.football-logos.cc_7af10f2f.svg";
-    if (localLogoAssetExists(u21Logo)) return u21Logo;
+    if (localLogoAssetExists(u21Logo)) resolved = u21Logo;
   }
-  const exact = lookupExactOfficialClubLogo(key);
-  if (exact) return exact;
-  const reserveMatch = key.match(/^(.+?)(?:-|\s+)(?:2|3|м|мол\.?|молодежн(?:ая|ый)|бфу)$/i);
-  if (reserveMatch) {
-    const parentLogo = lookupExactOfficialClubLogo(reserveMatch[1].trim());
-    if (parentLogo) return parentLogo;
+  if (!resolved) {
+    const exact = lookupExactOfficialClubLogo(key);
+    if (exact) resolved = exact;
   }
-  if (rawCustom && !isManagedBundledLogo(rawCustom)) return rawCustom;
-  return "";
+  if (!resolved) {
+    const reserveMatch = key.match(/^(.+?)(?:-|\s+)(?:2|3|м|мол\.?|молодежн(?:ая|ый)|бфу)$/i);
+    if (reserveMatch) {
+      const parentLogo = lookupExactOfficialClubLogo(reserveMatch[1].trim());
+      if (parentLogo) resolved = parentLogo;
+    }
+  }
+  if (!resolved && rawCustom && !isManagedBundledLogo(rawCustom)) resolved = rawCustom;
+  if (memoKey) {
+    if (_teamLogoMemo.size > 1500) _teamLogoMemo.clear();
+    _teamLogoMemo.set(memoKey, resolved);
+  }
+  return resolved;
 }
 function getTeamColors(teamName) {
   const nm = String(teamName || "").toLowerCase();
@@ -13525,10 +13540,38 @@ function createStadiumFromCatalog(cat: StadiumCatalogEntry, teamIds: string[] = 
     updatedAt: new Date().toISOString()
   });
 }
+var _stadiumIdxRef: any = null;
+var _stadiumIdxLen = -1;
+var _stadiumIdIdx = new Map<string, StadiumRecord>();
+var _stadiumTeamIdx = new Map<string, StadiumRecord>();
+function ensureStadiumIndex() {
+  const arr = db?.stadiums;
+  if (!Array.isArray(arr)) return;
+  if (_stadiumIdxRef === arr && _stadiumIdxLen === arr.length) return;
+  _stadiumIdIdx.clear();
+  _stadiumTeamIdx.clear();
+  for (const s of arr) {
+    if (!s) continue;
+    if (s.id) _stadiumIdIdx.set(s.id, s);
+    if (Array.isArray(s.teamIds)) {
+      for (const tid of s.teamIds) {
+        if (tid && !_stadiumTeamIdx.has(tid)) _stadiumTeamIdx.set(tid, s);
+      }
+    }
+    if (s.teamId && !_stadiumTeamIdx.has(s.teamId)) _stadiumTeamIdx.set(s.teamId, s);
+  }
+  _stadiumIdxRef = arr;
+  _stadiumIdxLen = arr.length;
+}
 function findStadiumById(id: any): StadiumRecord | null {
   const sid = String(id || "").trim();
   if (!sid || !Array.isArray(db?.stadiums)) return null;
-  return db.stadiums.find((s: any) => s && s.id === sid) || null;
+  ensureStadiumIndex();
+  const hit = _stadiumIdIdx.get(sid);
+  if (hit && hit.id === sid) return hit;
+  const fb = db.stadiums.find((s: any) => s && s.id === sid) || null;
+  if (fb) _stadiumIdIdx.set(sid, fb);
+  return fb;
 }
 function findStadiumByNameCity(name: any, city?: any): StadiumRecord | null {
   if (!Array.isArray(db?.stadiums)) return null;
@@ -13547,8 +13590,16 @@ function findStadiumForTeam(t: any): StadiumRecord | null {
     const byId = findStadiumById(t.stadiumId);
     if (byId) return byId;
   }
-  const byTeamArr = db.stadiums.find((s: any) => (Array.isArray(s.teamIds) && s.teamIds.includes(t.id)) || s.teamId === t.id);
-  if (byTeamArr) return byTeamArr;
+  ensureStadiumIndex();
+  const byTeamArr = _stadiumTeamIdx.get(t.id);
+  if (byTeamArr && ((Array.isArray(byTeamArr.teamIds) && byTeamArr.teamIds.includes(t.id)) || byTeamArr.teamId === t.id)) {
+    return byTeamArr;
+  }
+  const fallbackTeam = db.stadiums.find((s: any) => (Array.isArray(s.teamIds) && s.teamIds.includes(t.id)) || s.teamId === t.id);
+  if (fallbackTeam) {
+    _stadiumTeamIdx.set(t.id, fallbackTeam);
+    return fallbackTeam;
+  }
   if (t.stadium) {
     const byName = findStadiumByNameCity(t.stadium, t.city);
     if (byName) return byName;
@@ -14142,9 +14193,42 @@ function load() {
   save();
 }
 var saveT = null;
+var _weatherCheckedFxRef: any = null;
+var _weatherCheckedFxLen = -1;
+var _fileSaveRunning = false;
+var _fileSaveQueued = false;
+function flushFileDbAsync() {
+  if (_fileSaveRunning) {
+    _fileSaveQueued = true;
+    return;
+  }
+  _fileSaveRunning = true;
+  let payload = "";
+  try {
+    payload = JSON.stringify(db);
+  } catch (e: any) {
+    _fileSaveRunning = false;
+    console.error("save:", e?.message || e);
+    stabilityCtrl?.recordDatabaseError("saveNow(db.json)", e);
+    return;
+  }
+  fs3.promises.writeFile(DB_FILE + ".tmp", payload)
+    .then(() => fs3.promises.rename(DB_FILE + ".tmp", DB_FILE))
+    .catch((e: any) => {
+      console.error("save:", e?.message || e);
+      stabilityCtrl?.recordDatabaseError("saveNow(db.json)", e);
+    })
+    .finally(() => {
+      _fileSaveRunning = false;
+      if (_fileSaveQueued) {
+        _fileSaveQueued = false;
+        flushFileDbAsync();
+      }
+    });
+}
 function save() {
   if (saveT) return;
-  saveT = setTimeout(saveNow, 250);
+  saveT = setTimeout(() => saveNow(false), 350);
 }
 function saveNow(immediatePg = false) {
   if (saveT) {
@@ -14153,10 +14237,12 @@ function saveNow(immediatePg = false) {
   }
   try {
     if (!pgActive && db?._wipedEmpty) return;
-    if (db && Array.isArray(db.fixtures)) {
+    if (db && Array.isArray(db.fixtures) && (_weatherCheckedFxRef !== db.fixtures || _weatherCheckedFxLen !== db.fixtures.length)) {
       for (const f of db.fixtures) {
         if (!f.weather || !isValidRichWeather(f.weatherDetails)) assignFixtureWeather(f);
       }
+      _weatherCheckedFxRef = db.fixtures;
+      _weatherCheckedFxLen = db.fixtures.length;
     }
     db._savedAt = Date.now();
     if (pgActive) {
@@ -14164,10 +14250,14 @@ function saveNow(immediatePg = false) {
       return;
     }
     if (process.env.NODE_ENV === "test") return;
-    fs3.writeFileSync(DB_FILE + ".tmp", JSON.stringify(db));
-    fs3.renameSync(DB_FILE + ".tmp", DB_FILE);
-  } catch (e) {
-    console.error("save:", e.message);
+    if (immediatePg) {
+      fs3.writeFileSync(DB_FILE + ".tmp", JSON.stringify(db));
+      fs3.renameSync(DB_FILE + ".tmp", DB_FILE);
+    } else {
+      flushFileDbAsync();
+    }
+  } catch (e: any) {
+    console.error("save:", e?.message || e);
     stabilityCtrl?.recordDatabaseError("saveNow(db.json)", e);
   }
 }
@@ -14265,7 +14355,25 @@ var putMatchNow = async (id, m) => {
   fs3.writeFileSync(path3.join(MDIR, id + ".json"), JSON.stringify(m));
 };
 var S = () => db.settings.season;
-var team = (id) => db.teams.find((t) => t.id === id);
+var _teamIdxRef: any = null;
+var _teamIdxLen = -1;
+var _teamIdx = new Map<string, any>();
+var team = (id) => {
+  if (!id || !Array.isArray(db?.teams)) return undefined;
+  if (_teamIdxRef !== db.teams || _teamIdxLen !== db.teams.length) {
+    _teamIdx.clear();
+    for (const t of db.teams) {
+      if (t?.id) _teamIdx.set(t.id, t);
+    }
+    _teamIdxRef = db.teams;
+    _teamIdxLen = db.teams.length;
+  }
+  const hit = _teamIdx.get(id);
+  if (hit && hit.id === id) return hit;
+  const fb = db.teams.find((t) => t.id === id);
+  if (fb) _teamIdx.set(id, fb);
+  return fb;
+};
 var tn = (id) => team(id)?.name || "?";
 var teamLogo = (id) => {
   const t = team(id);
@@ -14274,8 +14382,44 @@ var teamLogo = (id) => {
   const raw = official || (!isManagedBundledLogo(t.logo) ? (t.logo || "") : "");
   return typeof raw === "string" && raw.startsWith("/public/assets/") ? raw.slice("/public".length) : raw;
 };
-var player = (id) => db.players.find((p) => p.id === id);
-var fx = (id) => db.fixtures.find((f) => f.id === id);
+var _playerIdxRef: any = null;
+var _playerIdxLen = -1;
+var _playerIdx = new Map<string, any>();
+var player = (id) => {
+  if (!id || !Array.isArray(db?.players)) return undefined;
+  if (_playerIdxRef !== db.players || _playerIdxLen !== db.players.length) {
+    _playerIdx.clear();
+    for (const p of db.players) {
+      if (p?.id) _playerIdx.set(p.id, p);
+    }
+    _playerIdxRef = db.players;
+    _playerIdxLen = db.players.length;
+  }
+  const hit = _playerIdx.get(id);
+  if (hit && hit.id === id) return hit;
+  const fb = db.players.find((p) => p.id === id);
+  if (fb) _playerIdx.set(id, fb);
+  return fb;
+};
+var _fxIdxRef: any = null;
+var _fxIdxLen = -1;
+var _fxIdx = new Map<string, any>();
+var fx = (id) => {
+  if (!id || !Array.isArray(db?.fixtures)) return undefined;
+  if (_fxIdxRef !== db.fixtures || _fxIdxLen !== db.fixtures.length) {
+    _fxIdx.clear();
+    for (const f of db.fixtures) {
+      if (f?.id) _fxIdx.set(f.id, f);
+    }
+    _fxIdxRef = db.fixtures;
+    _fxIdxLen = db.fixtures.length;
+  }
+  const hit = _fxIdx.get(id);
+  if (hit && hit.id === id) return hit;
+  const fb = db.fixtures.find((f) => f.id === id);
+  if (fb) _fxIdx.set(id, fb);
+  return fb;
+};
 var compOf = (id) => {
   const base = db.comps.find((c) => c.id === id);
   if (base) return base;
@@ -17496,7 +17640,7 @@ function agg() {
   return aggCache;
 }
 var _natStatsMemo: { key: string; map: Map<string, any> } | null = null;
-var _motRoundMemo: { key: string; at: number; map: Map<string, { winnerId: string | null; reasonById: Map<string, string> }> } | null = null;
+var _motRoundMemo: { key: string; season: string; len: number; at: number; map: Map<string, { winnerId: string | null; reasonById: Map<string, string> }> } | null = null;
 type TorCompStats = {
   countsByPid: Record<string, { pid: string; n: string; pos: string; t: string; team: string; teamLogo: string; tor: number; rounds: string[] }>;
   leaders: Array<{ pid: string; n: string; pos: string; t: string; team: string; teamLogo: string; tor: number; min: number; g: number; a: number; rounds: string[] }>;
@@ -30344,6 +30488,40 @@ function sanitizePlayerCardForPublic(p: any) {
     news: ""
   };
 }
+var pubTeamSummary = (t) => {
+  const official = getTeamLogo(t.name, null, t.comp);
+  const rawCoach = getCoachForTeam(t.id);
+  const stRec = findStadiumForTeam(t);
+  return {
+    id: t.id,
+    name: t.name,
+    comp: t.comp,
+    country: t.country || "",
+    isAbroad: t.comp === "europe",
+    city: t.city || stRec?.city || "",
+    stadium: t.stadium || stRec?.name || "",
+    stadiumId: stRec?.id || t.stadiumId || null,
+    stadiumInfo: stRec ? {
+      id: stRec.id,
+      name: stRec.name,
+      city: stRec.city,
+      capacity: stRec.capacity
+    } : null,
+    national: t.national || void 0,
+    nationalForeign: !!t.nationalForeign,
+    logo: official || (!isManagedBundledLogo(t.logo) ? (t.logo || "") : ""),
+    colors: getTeamColors(t.name),
+    parentTeamId: t.parentTeamId || null,
+    isSecondTeam: isSecondOrReserveTeam(t),
+    hasOwner: isClubOwned(t.id),
+    hasOwnerExplicit: typeof t.hasOwner === "boolean" ? t.hasOwner : null,
+    reputation: getTeamReputation(t),
+    fanPoints: Number(db.clubFanRatings?.[t.id]?.fanPoints ?? 35),
+    coach: rawCoach ? { id: rawCoach.id, name: rawCoach.name } : null,
+    budget: t.budget || 0,
+    formattedBudget: (t.budget || 0) < 0 ? "-€" + Math.abs(Math.round(t.budget || 0)).toLocaleString("ru-RU") : "€" + Math.round(t.budget || 0).toLocaleString("ru-RU")
+  };
+};
 var pubTeam = (t, includePortrait = false) => {
   const official = getTeamLogo(t.name, null, t.comp);
   const rawCoach = getCoachForTeam(t.id);
@@ -30592,16 +30770,45 @@ function scoreMatchForTourSpotlight(f: any, posByComp: Record<string, Record<str
   const tieHash = (hashCommentSeed(String(f.id || "")) % 997) / 10000;
   return { score: score + tieHash, reason };
 }
+var _derbyIdxRef: any = null;
+var _derbyIdxLen = -1;
+var _derbyIdxMap = new Map<string, { derby: boolean; rivalry: boolean }>();
+function getDerbyFlagsForPair(aId: string, bId: string): { derby: boolean; rivalry: boolean } {
+  if (!aId || !bId || !Array.isArray(db?.derbies)) return { derby: false, rivalry: false };
+  if (_derbyIdxRef !== db.derbies || _derbyIdxLen !== db.derbies.length) {
+    _derbyIdxMap.clear();
+    for (const d of db.derbies) {
+      if (!d?.a || !d?.b) continue;
+      const k = d.a < d.b ? `${d.a}|${d.b}` : `${d.b}|${d.a}`;
+      const cur = _derbyIdxMap.get(k) || { derby: false, rivalry: false };
+      if (d.principled) cur.rivalry = true;
+      else cur.derby = true;
+      _derbyIdxMap.set(k, cur);
+    }
+    _derbyIdxRef = db.derbies;
+    _derbyIdxLen = db.derbies.length;
+  }
+  const k = aId < bId ? `${aId}|${bId}` : `${bId}|${aId}`;
+  return _derbyIdxMap.get(k) || { derby: false, rivalry: false };
+}
 function getMatchOfTheTourMap(): Map<string, { winnerId: string | null; reasonById: Map<string, string> }> {
   const season = S();
   const allFx = (db?.fixtures || []) as any[];
-  const doneCount = allFx.filter((x) => x.status === "done").length;
-  const manualSig = allFx
-    .filter((x) => typeof x?.matchOfTheTour === "boolean")
-    .map((x) => `${x.id}:${x.matchOfTheTour ? 1 : 0}`)
-    .join(",");
-  const key = `${season}:${allFx.length}:${doneCount}:${manualSig}`;
   const now = Date.now();
+  if (_motRoundMemo && _motRoundMemo.season === season && _motRoundMemo.len === allFx.length && now - _motRoundMemo.at < 2000) {
+    return _motRoundMemo.map;
+  }
+  let doneCount = 0;
+  let manualSig = "";
+  for (let i = 0; i < allFx.length; i++) {
+    const x = allFx[i];
+    if (!x) continue;
+    if (x.status === "done") doneCount++;
+    if (typeof x.matchOfTheTour === "boolean") {
+      manualSig += (manualSig ? "," : "") + x.id + ":" + (x.matchOfTheTour ? "1" : "0");
+    }
+  }
+  const key = `${season}:${allFx.length}:${doneCount}:${manualSig}`;
   if (_motRoundMemo && _motRoundMemo.key === key && now - _motRoundMemo.at < 8000) {
     return _motRoundMemo.map;
   }
@@ -30652,15 +30859,15 @@ function getMatchOfTheTourMap(): Map<string, { winnerId: string | null; reasonBy
     map.set(gk, { winnerId: winner ? winner.f.id : null, reasonById });
   }
 
-  _motRoundMemo = { key, at: now, map };
+  _motRoundMemo = { key, season, len: allFx.length, at: now, map };
   return map;
 }
-function getMatchOfTheTourInfo(f: any): { isMatchOfTheTour: boolean; reason: string; manual: boolean | null } {
+function getMatchOfTheTourInfo(f: any, preloadedMap?: Map<string, { winnerId: string | null; reasonById: Map<string, string> }>): { isMatchOfTheTour: boolean; reason: string; manual: boolean | null } {
   if (!f || !isMatchOfTheTourEligibleComp(f)) {
     return { isMatchOfTheTour: false, reason: "", manual: null };
   }
   const gk = getMatchTourGroupKey(f);
-  const entry = getMatchOfTheTourMap().get(gk);
+  const entry = (preloadedMap || getMatchOfTheTourMap()).get(gk);
   const manual = typeof f.matchOfTheTour === "boolean" ? f.matchOfTheTour : null;
   if (!entry || !entry.winnerId) {
     return { isMatchOfTheTour: false, reason: "", manual };
@@ -30680,12 +30887,11 @@ function buildCommentatorHintsForFixture(f: any, finalMatchFlag?: boolean) {
   const aComp = compOf(comp)?.type === "league" ? comp : (team(f?.away)?.comp || comp);
   const homePos = posByComp[hComp]?.[f?.home] ?? null;
   const awayPos = posByComp[aComp]?.[f?.away] ?? null;
-  const derby = !!db.derbies.find((d) => !d.principled && (d.a === f.home && d.b === f.away || d.a === f.away && d.b === f.home));
-  const rivalry = !!db.derbies.find((d) => d.principled && (d.a === f.home && d.b === f.away || d.a === f.away && d.b === f.home));
+  const df = getDerbyFlagsForPair(f.home, f.away);
   const motInfo = getMatchOfTheTourInfo(f);
   return {
-    derby,
-    rivalry,
+    derby: df.derby,
+    rivalry: df.rivalry,
     finalMatch: finalMatchFlag ?? isFinalMatch(f),
     isMatchOfTheTour: motInfo.isMatchOfTheTour,
     homeName: sideDisplayName(f, "home"),
@@ -30718,11 +30924,12 @@ function serializeCommentatorsList() {
     preferredCoId: c.preferredCoId
   }));
 }
-var pubFx = (f, compact = false) => {
+var pubFx = (f, compact = false, motMap?: Map<string, { winnerId: string | null; reasonById: Map<string, string> }>) => {
   const isFinal = isFinalMatch(f);
   let stadium = f.stadium;
   let city = f.city;
   let neutralField = !!f.neutralField;
+  const homeTeam = f.home ? team(f.home) : null;
   if (isFinal) {
     neutralField = true;
     if (f.comp === "cup") {
@@ -30739,19 +30946,108 @@ var pubFx = (f, compact = false) => {
       }
     } else {
       if (!stadium) {
-        stadium = (f.home ? team(f.home)?.stadium : "") ? `${team(f.home)?.stadium} (\u043D\u0435\u0439\u0442\u0440\u0430\u043B\u044C\u043D\u043E\u0435 \u043F\u043E\u043B\u0435)` : "\u041D\u0435\u0439\u0442\u0440\u0430\u043B\u044C\u043D\u043E\u0435 \u043F\u043E\u043B\u0435";
+        stadium = homeTeam?.stadium ? `${homeTeam.stadium} (\u043D\u0435\u0439\u0442\u0440\u0430\u043B\u044C\u043D\u043E\u0435 \u043F\u043E\u043B\u0435)` : "\u041D\u0435\u0439\u0442\u0440\u0430\u043B\u044C\u043D\u043E\u0435 \u043F\u043E\u043B\u0435";
       } else if (!stadium.includes("\u043D\u0435\u0439\u0442\u0440\u0430\u043B\u044C\u043D\u043E\u0435")) {
         stadium = `${stadium} (\u043D\u0435\u0439\u0442\u0440\u0430\u043B\u044C\u043D\u043E\u0435 \u043F\u043E\u043B\u0435)`;
       }
     }
   } else {
-    stadium = stadium || (f.home ? team(f.home)?.stadium : null);
-    city = city || (f.home ? team(f.home)?.city : null);
+    stadium = stadium || (homeTeam?.stadium || null);
+    city = city || (homeTeam?.city || null);
   }
   const resolvedStId = resolveFixtureStadiumId(f);
   const resolvedStRec = resolvedStId ? findStadiumById(resolvedStId) : null;
   const lockInfo = getFixtureLineupLockInfo(f);
-  const motInfo = getMatchOfTheTourInfo(f);
+  const motInfo = getMatchOfTheTourInfo(f, motMap);
+  const intra = isIntraSquad(f);
+  const derbyFlags = getDerbyFlagsForPair(f.home, f.away);
+  const refManaged = isRefereeManagedComp(f) || f.manualReferees || f.refereeId || f.refereeName;
+  const varManaged = (fixtureSupportsVar(f) || f.manualReferees) && refManaged;
+
+  if (compact) {
+    const out: any = {
+      id: f.id,
+      comp: f.comp,
+      season: f.season || S(),
+      round: f.round,
+      label: roundLabel(f),
+      date: f.date,
+      time: f.time,
+      gameDate: f.gameDate || f.date,
+      gameTime: f.gameTime || f.time,
+      realDate: f.realDate || f.date,
+      realTime: f.realTime || f.time,
+      hasRealSchedule: /^\d{4}-\d{2}-\d{2}$/.test(String(f.realDate || "").trim()),
+      realStartAt: realAt(f).getTime(),
+      home: f.home,
+      away: f.away,
+      homeName: sideDisplayName(f, "home"),
+      awayName: sideDisplayName(f, "away"),
+      homeLogo: teamLogo(f.home),
+      awayLogo: teamLogo(f.away),
+      status: f.status,
+      hg: f.hg,
+      ag: f.ag,
+      full: f.status === "live" || f.status === "done" ? !!f.st || f.status === "live" : fullSim(f),
+      supportsVar: fixtureSupportsVar(f),
+      refereeScope: getFixtureRefereeScope(f),
+      stadium,
+      stadiumId: resolvedStId,
+      city
+    };
+    if (f.tech) out.tech = f.tech;
+    if (f.note) out.note = f.note;
+    const cupPathVal = f.cupPath || (f.comp === "cup" && f.round != null ? (Number(f.round) <= 6 ? "rpl_group" : "regions_qual") : null);
+    if (cupPathVal) out.cupPath = cupPathVal;
+    if (f.groupId) out.groupId = f.groupId;
+    if (f.qualRound != null) out.qualRound = f.qualRound;
+    if (f.cupStage) out.cupStage = f.cupStage;
+    const tieIdVal = f.tieId || f.playoffTieId;
+    if (tieIdVal) out.tieId = tieIdVal;
+    const legVal = f.leg || f.playoffLeg;
+    if (legVal != null) out.leg = legVal;
+    if (f.playoffTieId) out.playoffTieId = f.playoffTieId;
+    if (f.playoffLeg != null) out.playoffLeg = f.playoffLeg;
+    if (lockInfo.lockAt != null) out.lineupLockAt = lockInfo.lockAt;
+    if (lockInfo.locked) out.lineupLocked = true;
+    if (lockInfo.reason) out.lineupLockReason = lockInfo.reason;
+    if (f.postponed) out.postponed = true;
+    if (f.noRestrictions) out.noRestrictions = true;
+    if (intra) {
+      out.intraSquad = true;
+      out.homeLabel = f.homeLabel || "Основа";
+      out.awayLabel = f.awayLabel || "Запас";
+    }
+    if (f.comp === FRIENDLY_COMP || intra) {
+      out.friendlyPrivacy = normalizeFriendlyPrivacy(f.friendlyPrivacy);
+    }
+    if (isClosedFriendly(f)) out.isClosedFriendly = true;
+    if (f.pen) out.pen = f.pen;
+    if (derbyFlags.derby) out.derby = true;
+    if (derbyFlags.rivalry) out.rivalry = true;
+    if (motInfo.isMatchOfTheTour) {
+      out.isMatchOfTheTour = true;
+      if (motInfo.reason) out.matchOfTheTourReason = motInfo.reason;
+    }
+    if (motInfo.manual !== null) out.matchOfTheTourManual = motInfo.manual;
+    if (refManaged) {
+      if (f.refereeId) out.refereeId = f.refereeId;
+      if (f.refereeName) out.refereeName = f.refereeName;
+      if (Array.isArray(f.assistants) && f.assistants.length) out.assistants = f.assistants;
+      if (f.reserveReferee) out.reserveReferee = f.reserveReferee;
+    }
+    if (varManaged) {
+      if (f.varReferee) out.varReferee = f.varReferee;
+      if (f.avarReferee) out.avarReferee = f.avarReferee;
+    }
+    if (f.manualReferees) out.manualReferees = true;
+    if (resolvedStRec?.capacity) out.stadiumCapacity = resolvedStRec.capacity;
+    if (neutralField) out.neutralField = true;
+    if (f.weather) out.weather = f.weather;
+    if (f.weatherShort) out.weatherShort = f.weatherShort;
+    return out;
+  }
+
   const base: any = {
     id: f.id,
     tech: f.tech || null,
@@ -30783,11 +31079,11 @@ var pubFx = (f, compact = false) => {
     noRestrictions: !!f.noRestrictions,
     home: f.home,
     away: f.away,
-    intraSquad: isIntraSquad(f),
-    friendlyPrivacy: (f.comp === FRIENDLY_COMP || isIntraSquad(f)) ? normalizeFriendlyPrivacy(f.friendlyPrivacy) : null,
+    intraSquad: intra,
+    friendlyPrivacy: (f.comp === FRIENDLY_COMP || intra) ? normalizeFriendlyPrivacy(f.friendlyPrivacy) : null,
     isClosedFriendly: isClosedFriendly(f),
-    homeLabel: isIntraSquad(f) ? (f.homeLabel || "Основа") : void 0,
-    awayLabel: isIntraSquad(f) ? (f.awayLabel || "Запас") : void 0,
+    homeLabel: intra ? (f.homeLabel || "Основа") : void 0,
+    awayLabel: intra ? (f.awayLabel || "Запас") : void 0,
     homeName: sideDisplayName(f, "home"),
     awayName: sideDisplayName(f, "away"),
     homeLogo: teamLogo(f.home),
@@ -30797,19 +31093,19 @@ var pubFx = (f, compact = false) => {
     ag: f.ag,
     pen: f.pen || null,
     full: f.status === "live" || f.status === "done" ? !!f.st || f.status === "live" : fullSim(f),
-    derby: !!db.derbies.find((d) => !d.principled && (d.a === f.home && d.b === f.away || d.a === f.away && d.b === f.home)),
-    rivalry: !!db.derbies.find((d) => d.principled && (d.a === f.home && d.b === f.away || d.a === f.away && d.b === f.home)),
+    derby: derbyFlags.derby,
+    rivalry: derbyFlags.rivalry,
     isMatchOfTheTour: motInfo.isMatchOfTheTour,
     matchOfTheTourReason: motInfo.isMatchOfTheTour ? motInfo.reason : null,
     matchOfTheTourManual: motInfo.manual,
     supportsVar: fixtureSupportsVar(f),
     refereeScope: getFixtureRefereeScope(f),
-    refereeId: (isRefereeManagedComp(f) || f.manualReferees || f.refereeId || f.refereeName) ? f.refereeId || null : null,
-    refereeName: (isRefereeManagedComp(f) || f.manualReferees || f.refereeId || f.refereeName) ? f.refereeName || null : null,
-    assistants: (isRefereeManagedComp(f) || f.manualReferees || f.refereeId || f.refereeName) ? (Array.isArray(f.assistants) ? f.assistants : []) : [],
-    reserveReferee: (isRefereeManagedComp(f) || f.manualReferees || f.refereeId || f.refereeName) ? f.reserveReferee || null : null,
-    varReferee: (fixtureSupportsVar(f) || f.manualReferees) && (isRefereeManagedComp(f) || f.manualReferees || f.refereeId || f.refereeName) ? f.varReferee || null : null,
-    avarReferee: (fixtureSupportsVar(f) || f.manualReferees) && (isRefereeManagedComp(f) || f.manualReferees || f.refereeId || f.refereeName) ? f.avarReferee || null : null,
+    refereeId: refManaged ? f.refereeId || null : null,
+    refereeName: refManaged ? f.refereeName || null : null,
+    assistants: refManaged ? (Array.isArray(f.assistants) ? f.assistants : []) : [],
+    reserveReferee: refManaged ? f.reserveReferee || null : null,
+    varReferee: varManaged ? f.varReferee || null : null,
+    avarReferee: varManaged ? f.avarReferee || null : null,
     manualReferees: !!f.manualReferees,
     stadium,
     stadiumId: resolvedStId,
@@ -30936,6 +31232,42 @@ function getClubMatchLocksForState(req: any) {
     .slice(0, 10);
 }
 app.get("/api/state", (req, res) => {
+  const isLite = req.query.lite === "1";
+  const notifs = Array.isArray(db.clubNotifications) ? db.clubNotifications : [];
+  const clubNotifs = (req.me?.role === "club" && req.me.teamId)
+    ? notifs.filter((n) => n.teamId === req.me.teamId)
+    : [];
+  const motMap = getMatchOfTheTourMap();
+  const payload: any = {
+    version: APP_VERSION,
+    season: S(),
+    gameDate: getCurrentGameDate(),
+    timeMode: db.settings.timeMode || "game",
+    auto: !!db.settings.auto,
+    seasonBreak: getSeasonBreakState(),
+    transferWindow: getTransferWindowState(),
+    me: req.me ? {
+      role: req.me.role,
+      teamId: req.me.teamId || null,
+      teamName: req.me.teamName || (req.me.teamId ? tn(req.me.teamId) : null)
+    } : null,
+    clubNotifications: clubNotifs.slice(0, 15),
+    unreadNotificationsCount: clubNotifs.filter((n) => !n.read).length,
+    clubMatchLocks: getClubMatchLocksForState(req),
+    live: db.fixtures.filter((f) => f.status === "live" && canViewFixture(req.me, f)).map((f) => pubFx(f, true, motMap)),
+    liveDraw: {
+      active: !!db.liveDraw?.active,
+      tournament: db.liveDraw?.tournament || "cup_rpl",
+      stage: db.liveDraw?.stage || "warmup",
+      step: db.liveDraw?.step || 0,
+      warmupStep: db.liveDraw?.warmupStep || 0,
+      startedAt: db.liveDraw?.startedAt || null
+    },
+    matchTvLive: matchTvCtrl ? matchTvCtrl.getLiveStateSummary() : { active: false, hasEpisode: false },
+  };
+  if (isLite) {
+    return res.json(payload);
+  }
   ensureCampsDb(db);
   const baseComps = Array.isArray(db.comps) ? db.comps : [];
   const baseIds = new Set(baseComps.map((c: any) => c.id));
@@ -30949,46 +31281,16 @@ app.get("/api/state", (req, res) => {
       level: `${trn.pauseType === "winter" ? "Зимний турнир" : "Летний турнир"} · ${[trn.city, trn.country].filter(Boolean).join(", ")}`,
       logo: "/logos/leagues/cup.svg",
     }));
-  res.json({
-    version: APP_VERSION,
-    season: S(),
-    seasons: getAvailableSeasons(),
-    gameDate: getCurrentGameDate(),
-    realStartDate: db.settings.realStartDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
-    timeMode: db.settings.timeMode || "game",
-    auto: !!db.settings.auto,
-    campsTabEnabled: !!db.settings?.campsTabEnabled,
-    wrappedConfig: getWrappedConfig(db),
-    seasonBreak: getSeasonBreakState(),
-    legionLimit: getRplLegionLimit(S()),
-    transferWindow: getTransferWindowState(),
-    comps: [...baseComps, ...trnComps],
-    teams: db.teams.map(pubTeam),
-    me: req.me ? {
-      role: req.me.role,
-      teamId: req.me.teamId || null,
-      teamName: req.me.teamName || (req.me.teamId ? tn(req.me.teamId) : null)
-    } : null,
-    clubNotifications: (req.me?.role === "club" && req.me.teamId)
-      ? (Array.isArray(db.clubNotifications) ? db.clubNotifications : []).filter((n) => n.teamId === req.me.teamId).slice(0, 15)
-      : [],
-    unreadNotificationsCount: (req.me?.role === "club" && req.me.teamId)
-      ? (Array.isArray(db.clubNotifications) ? db.clubNotifications : []).filter((n) => n.teamId === req.me.teamId && !n.read).length
-      : 0,
-    clubMatchLocks: getClubMatchLocksForState(req),
-    hasLLM: hasLLM(),
-    live: db.fixtures.filter((f) => f.status === "live" && canViewFixture(req.me, f)).map(pubFx),
-    liveDraw: {
-      active: !!db.liveDraw?.active,
-      tournament: db.liveDraw?.tournament || "cup_rpl",
-      stage: db.liveDraw?.stage || "warmup",
-      step: db.liveDraw?.step || 0,
-      warmupStep: db.liveDraw?.warmupStep || 0,
-      startedAt: db.liveDraw?.startedAt || null
-    },
-    matchTvLive: matchTvCtrl ? matchTvCtrl.getLiveStateSummary() : { active: false, hasEpisode: false },
-    regulations: getSeasonRegulations(S())
-  });
+  payload.seasons = getAvailableSeasons();
+  payload.realStartDate = db.settings.realStartDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  payload.campsTabEnabled = !!db.settings?.campsTabEnabled;
+  payload.wrappedConfig = getWrappedConfig(db);
+  payload.legionLimit = getRplLegionLimit(S());
+  payload.comps = [...baseComps, ...trnComps];
+  payload.teams = db.teams.map(pubTeamSummary);
+  payload.hasLLM = hasLLM();
+  payload.regulations = getSeasonRegulations(S());
+  res.json(payload);
 });
 app.get("/api/regulations", (req, res) => res.json(getSeasonRegulations(S())));
 app.get("/api/regulations/:comp", (req, res) => {
@@ -31077,11 +31379,18 @@ app.get("/api/weather/city/:cityName", async (req, res) => {
 });
 app.get("/api/fixtures", (req, res) => {
   let l = seasonFx().filter((f) => canViewFixture(req.me, f));
-  if (req.query.comp) l = l.filter((f) => f.comp === req.query.comp);
+  if (req.query.comp) {
+    l = l.filter((f) => f.comp === req.query.comp);
+  } else if (req.query.comps) {
+    const compSet = new Set(String(req.query.comps).split(",").map((s) => s.trim()).filter(Boolean));
+    const incTeam = String(req.query.includeTeam || "").trim();
+    l = l.filter((f) => compSet.has(f.comp) || (incTeam && (f.home === incTeam || f.away === incTeam)));
+  }
   if (req.query.team) l = l.filter((f) => f.home === req.query.team || f.away === req.query.team);
   l = l.sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   const compact = req.query.compact === "1";
-  res.json(l.map((f) => pubFx(f, compact)));
+  const motMap = getMatchOfTheTourMap();
+  res.json(l.map((f) => pubFx(f, compact, motMap)));
 });
 function getHeadToHead(homeTid, awayTid, currentFixtureId) {
   const H = team(homeTid);
@@ -31768,12 +32077,14 @@ app.get("/api/cup/structure", (req, res) => {
     db.cupState2026.finalVenue = CUP_FINAL_VENUE;
     save();
   }
-  recalculateCupGroups(db.cupState2026, seasonFx());
-  const cupMatches = seasonFx().filter((f) => f.comp === "cup").map(pubFx);
+  const sFx = seasonFx();
+  recalculateCupGroups(db.cupState2026, sFx);
+  const motMap = getMatchOfTheTourMap();
+  const cupMatches = sFx.filter((f) => f.comp === "cup").map((f) => pubFx(f, true, motMap));
   res.json({
     state: db.cupState2026,
     fixtures: cupMatches,
-    teams: db.teams.map(pubTeam)
+    teams: db.teams.map(pubTeamSummary)
   });
 });
 var activeClientsMap = /* @__PURE__ */ new Map();
@@ -35048,7 +35359,7 @@ app.get("/api/stadiums/:id", (req, res) => {
       stadium: st,
       teams,
       upcomingMatches: upcomingAtStadium.slice(0, 12).map((f: any) => pubFx(f, true)),
-      recentMatches: doneAtStadium.slice(0, 15).map((f: any) => pubFx(f, true)),
+      recentMatches: doneAtStadium.slice(0, 15).map((f: any) => ({ ...pubFx(f, true), attendance: f.attendance || null })),
       stats: {
         totalMatches: doneAtStadium.length,
         avgGoals: doneAtStadium.length ? +(totalGoals / doneAtStadium.length).toFixed(2) : 0,
@@ -48957,7 +49268,7 @@ setInterval(runAutoStartTick, 5e3).unref?.();
 setTimeout(checkMidnightScheduleTick, 3e3).unref?.();
 setInterval(checkMidnightScheduleTick, 2e4).unref?.();
 var shutdown = async () => {
-  saveNow();
+  saveNow(true);
   await Promise.race([pgFlush(() => db), new Promise((r) => setTimeout(r, 8e3))]);
   process.exit(0);
 };

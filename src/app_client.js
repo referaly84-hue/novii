@@ -3077,8 +3077,11 @@ const CORNER_TIMER_STATE = {
   tickId: null
 };
 
-function getStateApiUrl() {
-  return CLUB_TID ? '/state?teamId=' + encodeURIComponent(CLUB_TID) : '/state';
+function getStateApiUrl(lite = false) {
+  const qs = [];
+  if (lite) qs.push('lite=1');
+  if (CLUB_TID) qs.push('teamId=' + encodeURIComponent(CLUB_TID));
+  return qs.length ? ('/state?' + qs.join('&')) : '/state';
 }
 
 function formatCornerClock(ms) {
@@ -3428,10 +3431,18 @@ async function boot() {
   route();
 
   // Фоновый опрос для моментального появления вкладки Жеребьёвки, официальной паузы, уведомлений и таймера правок
-  setInterval(async () => {
+  let statePollInflight = false;
+  let lastStatePollAt = Date.now();
+  async function pollBackgroundState() {
+    if (statePollInflight) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    statePollInflight = true;
+    lastStatePollAt = Date.now();
     try {
-      const fresh = await api(getStateApiUrl());
+      const fresh = await api(getStateApiUrl(true));
       if (fresh) {
+        const prevSeason = S.st?.season || '';
+        const prevVersion = S.st?.version || '';
         const prevLive = !!S.st?.liveDraw?.active;
         const nowLive = !!fresh.liveDraw?.active;
         const prevBreakActive = !!S.st?.seasonBreak?.active;
@@ -3442,7 +3453,13 @@ async function boot() {
         const nowLiveIds = (fresh.live || []).map(x => x.id).sort().join(',');
         const prevUnread = Number(S.st?.unreadNotificationsCount || 0);
         const nowUnread = Number(fresh.unreadNotificationsCount || 0);
-        S.st = fresh;
+        S.st = { ...(S.st || {}), ...fresh };
+        if ((fresh.season && fresh.season !== prevSeason) || (fresh.version && fresh.version !== prevVersion) || !Array.isArray(S.st?.teams)) {
+          try {
+            const full = await api(getStateApiUrl(false));
+            if (full) S.st = full;
+          } catch {}
+        }
         announceNewClubNotifications(fresh.clubNotifications);
         renderCornerEditTimer();
         if (prevUnread !== nowUnread) {
@@ -3471,7 +3488,18 @@ async function boot() {
         }
       }
     } catch (e) {}
-  }, 4000);
+    finally {
+      statePollInflight = false;
+    }
+  }
+  setInterval(pollBackgroundState, 4000);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && (Date.now() - lastStatePollAt) >= 3500) {
+        void pollBackgroundState();
+      }
+    });
+  }
 }
 
 function maybeShowSeasonBreakModal() {
@@ -4540,8 +4568,11 @@ async function pgHome(app) {
   const tableCompFor = c => c === 'fnl' ? 'fnl' : (c === 'rpl' ? 'rpl' : (['2la_gold', '2la_silver', '2lb_1', '2lb_2', '2lb_3', '2lb_4', 'media', 'media_div2'].includes(c) ? c : 'rpl'));
   let resolvedTableComp = tableCompFor(myComp);
 
+  const homeComps = ['rpl', 'fnl', 'cup', 'friendly_match', 'national', 'national_u21'];
+  if (myComp && !homeComps.includes(myComp)) homeComps.push(myComp);
+  const homeFxUrl = '/fixtures?compact=1&comps=' + encodeURIComponent(homeComps.join(',')) + (myTeamId ? '&includeTeam=' + encodeURIComponent(myTeamId) : '');
   const [rawFx, rawTbInitial, ntMain, ntU21] = await Promise.all([
-    api('/fixtures?compact=1').catch(() => []),
+    api(homeFxUrl).catch(() => []),
     api('/table/' + resolvedTableComp).catch(() => []),
     api('/national').catch(() => null),
     api('/national?team=u21').catch(() => null)
