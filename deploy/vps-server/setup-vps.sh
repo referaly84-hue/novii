@@ -32,6 +32,6 @@ npm install
 echo "=== 5. Сборка проекта ==="
 echo "НЕ ЗАБУДЬ перед запуском:"
 echo "  1) Скопировать свои secrets.json и (если без внешней БД) папку data/ в $APP_DIR"
-echo "  2) Создать $APP_DIR/.env (из .env.example) и указать APP_URL=https://ТВОЙ-ДОМЕН-LAYERO"
+echo "  2) Создать $APP_DIR/.env (из .env.example) и указать APP_URL=https://ТВОЙ-ДОМЕН.RU"
 echo "  3) Запустить: node server-patch.mjs && npm run build"
 echo "  4) Запустить через PM2: pm2 start ecosystem.config.cjs && pm2 save && pm2 startup"

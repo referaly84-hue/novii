@@ -1,7 +1,7 @@
-# Используй этот конфиг, если привяжешь к VPS технический поддомен (например, origin.yourdomain.ru),
-# чтобы трафик между Layero и VPS шёл по HTTPS с автоматическим Let's Encrypt сертификатом.
+# Конфиг Caddy для VPS с автоматическим Let's Encrypt SSL-сертификатом.
+# Замени yourdomain.ru на свой домен.
 
-origin.yourdomain.ru {
+yourdomain.ru {
     encode zstd gzip
 
     # Отдельная настройка без буферизации для SSE-трансляций матчей
