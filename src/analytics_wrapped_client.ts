@@ -27,11 +27,11 @@ export interface AnalyticsHelpers {
 }
 
 const PERIOD_BG: Record<PeriodId, string> = {
-  year: "/src/assets/images/wrapped_bg_year_1797337312939.jpg",
-  winter: "/src/assets/images/wrapped_bg_winter_1797337312443.jpg",
-  spring: "/src/assets/images/wrapped_bg_spring_1797337314062.jpg",
-  summer: "/src/assets/images/wrapped_bg_summer_1797337312896.jpg",
-  autumn: "/src/assets/images/wrapped_bg_autumn_1797337313044.jpg",
+  year: "/src/assets/images/wrapped_bg_year_1797337312939.webp",
+  winter: "/src/assets/images/wrapped_bg_winter_1797337312443.webp",
+  spring: "/src/assets/images/wrapped_bg_spring_1797337314062.webp",
+  summer: "/src/assets/images/wrapped_bg_summer_1797337312896.webp",
+  autumn: "/src/assets/images/wrapped_bg_autumn_1797337313044.webp",
 };
 
 const PERIOD_FALLBACK_GRAD: Record<PeriodId, string> = {

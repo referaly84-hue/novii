@@ -1,3 +1,4 @@
+@import "./local_fonts.css";
 :root{--bg:#e8eee9;--panel:#fbfdfb;--ink:#10261c;--green:#1b5c3f;--green2:#2f7d55;--deep:#0d2f21;--yellow:#f0c419;--red:#d3342b;--muted:#5b7064;--line:#cdd9d0;--soft:#eff4f0;--chalk:#e9f2ea;--mob-nav-h:0px}
 *{box-sizing:border-box}
 html{scroll-padding-top:70px;overflow-x:hidden;overflow-x:clip;max-width:100%;width:100%}

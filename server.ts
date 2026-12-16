@@ -354,11 +354,11 @@ var OFFICIAL_SERVER_LOGOS = {
   "лига 1": "/assets/aistudio/france_ligue-1.football-logos.cc_656e36d8.svg",
   "лига 1 (франция)": "/assets/aistudio/france_ligue-1.football-logos.cc_656e36d8.svg",
   "ligue 1": "/assets/aistudio/france_ligue-1.football-logos.cc_656e36d8.svg",
-  "беларусь": "/assets/aistudio/belarus_belarus-national-team.football-logos.cc_cb7f665f.svg",
-  "белоруссия": "/assets/aistudio/belarus_belarus-national-team.football-logos.cc_cb7f665f.svg",
-  "сборная беларуси": "/assets/aistudio/belarus_belarus-national-team.football-logos.cc_cb7f665f.svg",
-  "сборная белоруссии": "/assets/aistudio/belarus_belarus-national-team.football-logos.cc_cb7f665f.svg",
-  "belarus": "/assets/aistudio/belarus_belarus-national-team.football-logos.cc_cb7f665f.svg",
+  "беларусь": "/assets/aistudio/belarus_belarus-national-team_cb7f665f.webp",
+  "белоруссия": "/assets/aistudio/belarus_belarus-national-team_cb7f665f.webp",
+  "сборная беларуси": "/assets/aistudio/belarus_belarus-national-team_cb7f665f.webp",
+  "сборная белоруссии": "/assets/aistudio/belarus_belarus-national-team_cb7f665f.webp",
+  "belarus": "/assets/aistudio/belarus_belarus-national-team_cb7f665f.webp",
   "бангладеш": "/assets/aistudio/bangladesh_bangladesh-national-team.football-logos.cc_0f9a084d.svg",
   "сборная бангладеш": "/assets/aistudio/bangladesh_bangladesh-national-team.football-logos.cc_0f9a084d.svg",
   "bangladesh": "/assets/aistudio/bangladesh_bangladesh-national-team.football-logos.cc_0f9a084d.svg",
@@ -49814,6 +49814,20 @@ async function startServer() {
   const activeLogosDir = (isProd && fs3.existsSync(distLogosDir)) ? distLogosDir : publicLogosDir;
   if (fs3.existsSync(activeLogosDir)) {
     app.use("/logos", express.static(activeLogosDir, {
+      maxAge: "365d",
+      immutable: true,
+      etag: true,
+      lastModified: true,
+      setHeaders: (res) => {
+        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      }
+    }));
+  }
+  const publicFontsDir = path3.join(publicDir, "fonts");
+  const distFontsDir = path3.join(distDir, "fonts");
+  const activeFontsDir = (isProd && fs3.existsSync(distFontsDir)) ? distFontsDir : publicFontsDir;
+  if (fs3.existsSync(activeFontsDir)) {
+    app.use("/fonts", express.static(activeFontsDir, {
       maxAge: "365d",
       immutable: true,
       etag: true,
